@@ -1,7 +1,6 @@
-# 智能看护小车系统 — RDK Smart Care Robot
+# RDK Smart Care Robot
 
-> **基于 ROS2 Humble + 地平线 RDK + YOLO11 的智能看护机器人**
-> A ROS2 Humble-based intelligent care robot with YOLO11 pose estimation, SLAM, and autonomous navigation.
+> **A ROS2 Humble-based intelligent care robot with YOLO11 pose estimation, SLAM, and autonomous navigation, powered by Horizon RDK.**
 
 [![ROS2](https://img.shields.io/badge/ROS2-Humble-blue)](https://docs.ros.org/en/humble/)
 [![Hardware](https://img.shields.io/badge/Hardware-Wheeltec%20RDK-orange)](https://www.wheeltec.net/)
@@ -9,481 +8,631 @@
 
 ---
 
-## 📋 目录 | Table of Contents
+## Table of Contents
 
-- [项目概述 | Overview](#-项目概述--overview)
-- [系统架构 | System Architecture](#-系统架构--system-architecture)
-- [功能模块 | Features](#-功能模块--features)
-- [硬件要求 | Hardware Requirements](#-硬件要求--hardware-requirements)
-- [软件依赖 | Software Dependencies](#-软件依赖--software-dependencies)
-- [工作空间结构 | Workspace Structure](#-工作空间结构--workspace-structure)
-- [快速开始 | Quick Start](#-快速开始--quick-start)
-- [话题清单 | Topic List](#-话题清单--topic-list)
-- [参数配置 | Parameters](#-参数配置--parameters)
-- [开发指南 | Development Guide](#-开发指南--development-guide)
-- [常见问题 | FAQ](#-常见问题--faq)
-
----
-
-## 📌 项目概述 | Overview
-
-本项目基于 **地平线 RDK（机器人开发套件）** 和 **轮趣科技（Wheeltec）智能底盘**，构建了一个面向智能看护场景的机器人系统。集成了 SLAM 建图、自主导航、YOLO11 视觉人体追踪、跌倒检测报警等功能。
-
-**核心能力：**
-- **🧭 SLAM 建图** — 基于 SLAM Toolbox 的激光 SLAM，支持回环检测
-- **🚗 自主导航** — Nav2 导航栈（AMCL + DWB + Smac Planner）
-- **👁️ 视觉追踪** — YOLO11n-pose 人体姿态估计 + SORT 多目标跟踪
-- **🆘 跌倒检测** — 四规则并行检测 + 蜂鸣器报警 + Web 推送
+- [Overview](#overview)
+- [System Architecture](#system-architecture)
+- [Workspace Structure](#workspace-structure)
+- [Features](#features)
+  - [1. Chassis Control — `turn_on_wheeltec_robot`](#1-chassis-control--turn_on_wheeltec_robot)
+  - [2. Odometry & Serial Driver — `RDK_rm_slam`](#2-odometry--serial-driver--rdk_rm_slam)
+  - [3. Sensor Fusion — EKF](#3-sensor-fusion--ekf)
+  - [4. SLAM Mapping](#4-slam-mapping)
+  - [5. Autonomous Navigation — Nav2](#5-autonomous-navigation--nav2)
+  - [6. Visual Human Tracking — `track_people`](#6-visual-human-tracking--track_people)
+  - [7. Waypoint Cycle Navigation — `nav2_waypoint_cycle`](#7-waypoint-cycle-navigation--nav2_waypoint_cycle)
+  - [8. Web Control Panel — `web_video_server`](#8-web-control-panel--web_video_server)
+  - [9. Launch Scripts](#9-launch-scripts)
+- [Hardware Requirements](#hardware-requirements)
+- [Software Dependencies](#software-dependencies)
+- [Quick Start](#quick-start)
+- [Full Topic List](#full-topic-list)
+- [Development Guide](#development-guide)
+- [FAQ](#faq)
+- [License](#license)
 
 ---
 
-## 🏗 系统架构 | System Architecture
+## Overview
+
+This project builds an intelligent care robot based on the **Horizon RDK (Robot Development Kit)** and **Wheeltec** chassis. It integrates SLAM mapping, autonomous navigation, YOLO11 visual human tracking with fall detection, and a web-based remote control panel.
+
+**Core Capabilities:**
+- **🧭 SLAM Mapping** — Laser-based SLAM with loop closure detection via SLAM Toolbox
+- **🚗 Autonomous Navigation** — Nav2 stack (AMCL + DWB + Smac Planner)
+- **👁️ Visual Tracking** — YOLO11n-pose human pose estimation + SORT multi-target tracking
+- **🆘 Fall Detection** — 4-rule parallel detection with buzzer alert + web push
+- **🌐 Web Control** — Live video streaming, remote joystick control, fall image gallery
+
+---
+
+## System Architecture
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│                     🚗 智能看护小车系统 RDK                        │
+│                     🚗 RDK Smart Care Robot                       │
 ├──────────────────────────────────────────────────────────────────┤
 │                                                                  │
-│  启动脚本         rdk_slam.sh (建图)   car_nav.sh (导航)          │
+│  Launch Scripts     rdk_slam.sh (Mapping)   car_nav.sh (Nav)     │
 │                                                                  │
-│ ┌──── ROS2 应用层 ────────────────────────────────────────────┐  │
-│ │  SLAM Toolbox    Gmapping    Nav2(AMCL/DWB)   track_people │  │
-│ │  (建图+回环)     (备用)      (定位+规划)       (YOLO视觉)   │  │
-│ └──────────┬───────────────────────────────────────────────────┘  │
-│            │ EKF 融合                                             │
-│ ┌──────────▼───────────────────────────────────────────────────┐  │
-│ │          RDK_rm_slam — 里程计 + 串口驱动                      │  │
-│ │   odo → serial_port → cmd_vel2serial → clear_cost_map        │  │
-│ └──────────┬───────────────────────────────────────────────────┘  │
+│ ┌──── ROS2 Application Layer ───────────────────────────────────┐│
+│ │  SLAM Toolbox       Nav2(AMCL/DWB/Smac)    track_people     ││
+│ │  (Mapping+Loop)     (Localization+Planning)  (YOLO+FallDet)  ││
+│ │  waypoint_cycle     web_video_server                          ││
+│ │  (Waypoint Nav)     (Web Dashboard :8080)                    ││
+│ └──────────┬────────────────────────────────────────────────────┘│
+│            │ EKF Fusion (robot_localization)                     │
+│ ┌──────────▼────────────────────────────────────────────────────┐│
+│ │          RDK_rm_slam — Odometry + Serial Driver                ││
+│ │   odo → serial_port → cmd_vel2serial → clear_cost_map         ││
+│ └──────────┬────────────────────────────────────────────────────┘│
 │            │                                                     │
-│ ┌──────────▼───────────────────────────────────────────────────┐  │
-│ │   turn_on_wheeltec_robot — 底盘驱动                           │  │
-│ │   ├─ 串口通信 ↔ STM32 下位机                                  │  │
-│ │   ├─ IMU 采集 + 四元数姿态解算                                │  │
-│ │   ├─ 里程计推算 + 速度闭环                                    │  │
-│ │   ├─ 电池电压监测                                             │  │
-│ │   ├─ RGB 灯带控制                                             │  │
-│ │   └─ 蜂鸣器控制（跌倒报警）                                    │  │
-│ └───────────────────────────────────────────────────────────────┘  │
+│ ┌──────────▼────────────────────────────────────────────────────┐│
+│ │   turn_on_wheeltec_robot — Chassis Driver                     ││
+│ │   ├─ Serial ↔ STM32                                           ││
+│ │   ├─ IMU + Quaternion Attitude Estimation (Mahony)            ││
+│ │   ├─ Odometry Calculation + Velocity Control                  ││
+│ │   ├─ Battery Voltage Monitor (/PowerVoltage)                  ││
+│ │   ├─ RGB LED Strip (set_rgb_color)                            ││
+│ │   ├─ Buzzer Control (buzzer_control, for fall alerts)         ││
+│ │   └─ Chassis Security Level (chassis_security)                ││
+│ └───────────────────────────────────────────────────────────────┘│
 │                                                                  │
-│  传感器: [RPLIDAR A1] [Astra Pro 相机] [MPU6050/9250 IMU]       │
-│  计算平台: 地平线 RDK + STM32 底盘控制器                          │
+│  Sensors: [RPLIDAR A1] [Astra Pro Camera] [MPU6050/9250 IMU]    │
+│  Platform: Horizon RDK + STM32 Chassis Controller                │
 │                                                                  │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## ✨ 功能模块 | Features
+## Workspace Structure
 
-### 1️⃣ 底盘控制 — `turn_on_wheeltec_robot`
-
-| 功能 | 说明 |
-|------|------|
-| 串口通信 | 与 STM32 下位机通过自定义协议通信（帧头 `0x7B`，BCC 校验） |
-| 速度闭环 | 订阅 `/cmd_vel` → 串口转发给 STM32 |
-| IMU 采集 | MPU6050/9250 加速度 + 陀螺仪，Mahony 滤波四元数解算 |
-| 里程计发布 | 编码器差速模型积分 → `/odom` |
-| 电池电压 | `/PowerVoltage` |
-| RGB 灯带 | 订阅 `set_rgb_color` 设置底盘灯带颜色 |
-| 蜂鸣器 | 订阅 `buzzer_control`，跌倒报警时触发 |
-| 底盘安全 | 订阅 `chassis_security` 控制安全防护等级 |
-
-### 2️⃣ 里程计与串口 — `RDK_rm_slam`
-
-| 节点 | 功能 |
-|------|------|
-| `odo` | 接收下位机里程计数据，差速运动学积分 → `/odom_raw` + TF |
-| `serial_port` | 100Hz 双线程串口通信，接收/发送底盘数据 |
-| `cmd_vel2serial` | `/cmd_vel_nav` 到 `/nav/control` 协议转换 |
-| `clear_cost_map` | 每秒清除 Nav2 局部/全局代价地图 |
-
-### 3️⃣ 传感器融合 — EKF
-
-- 融合 `/odom_raw`（里程计）+ `/imu/data`（IMU）→ `odom_combined`
-- 4 种 EKF 配置模式：默认 / Cartographer / Nav / SLAM
-
-### 4️⃣ SLAM 建图 — SLAM Toolbox / Gmapping
-
-| 方式 | 启动命令 | 特点 |
-|------|----------|------|
-| **SLAM Toolbox**（默认） | `rdk_slam.sh` | 支持回环检测，ASync 模式 |
-| Gmapping（备选） | `gmapping.launch.py` | 传统粒子滤波，30 粒子 |
-
-### 5️⃣ 自主导航 — Nav2
-
-- **AMCL** — 500-2000 粒子，`odom_combined` 帧
-- **全局规划** — SmacPlanner2D（Dubin 运动模型）
-- **局部规划** — DWB，最大速度 0.15 m/s
-- **行为树** — `navigate_w_replanning_and_recovery.xml`
-- **恢复行为** — 旋转 → 后退 → 等待
-
-### 6️⃣ 视觉人体追踪 — `track_people` ⭐
-
-| 功能 | 技术栈 |
-|------|--------|
-| 人体检测 | **YOLO11n-pose**（17 个 COCO 关键点） |
-| 模型推理 | 地平线 RDK BPU 硬件加速（`hbm_runtime`） |
-| 输入尺寸 | 640×640 NV12 |
-| 多目标跟踪 | SORT（IOU + 卡尔曼风格） |
-| 人体跟随 | 深度相机测距 → 前后/左右 PID 控制 |
-| 跟丢搜索 | 智能方向选择 + 周期性变向旋转 |
-| **跌倒检测** | **4 规则并行**：宽高比 / 倾斜角 / 肩部高度 / 重心跌落 |
-| **蜂鸣器报警** | 🚨 跌倒 → 蜂鸣器响，恢复 → 停（带去重） |
-| Web 推送 | HTTP POST 到 `http://192.168.3.223:8080/fall_alert` |
-| 图像保存 | 自动保存跌倒帧到 `/home/sunrise/fall_images/` |
+```
+RDK_git_ws/
+│
+├── car_nav.sh                        # Navigation launch script
+├── rdk_slam.sh                       # SLAM mapping launch script
+├── .gitignore
+├── README.md                         # This file (English)
+├── README_cn.md                      # Chinese version
+│
+├── 2_ws/                             # Workspace 1: Chassis + Sensors + Vision
+│   ├── src/
+│   │   ├── turn_on_wheeltec_robot/  # ★ Chassis Control (C++)
+│   │   ├── track_people/            # ★ YOLO Visual Tracking (Python)
+│   │   ├── web_video_server-ros2/   # ★ Web Control Panel (C++/HTML)
+│   │   ├── wheeltec_lidar_ros2/     # LiDAR driver (30+ models)
+│   │   ├── wheeltec_robot_msg/      # Custom messages (Data.msg)
+│   │   ├── wheeltec_robot_nav2/     # Nav2 params + map files
+│   │   ├── wheeltec_robot_slam/     # slam_gmapping library
+│   │   ├── wheeltec_robot_urdf/     # 30+ car model URDFs
+│   │   ├── wheeltec_rviz2/          # RViz2 launcher + configs
+│   │   ├── slam_nav_pkg/            # SLAM/Nav integrated launcher
+│   │   ├── nav2_waypoint_cycle/     # Waypoint cycle navigation (Python)
+│   │   ├── ros2_astra_camera-master/ # Astra camera driver
+│   │   └── depend/                  # Third-party dependencies
+│   │       ├── ackermann_msgs-ros2/ # Ackermann steering messages
+│   │       ├── serial_ros2/         # Serial communication library
+│   │       └── tf2_tools/           # TF debugging tools
+│   ├── build/
+│   ├── install/
+│   └── log/
+│
+└── ros2_ws/                          # Workspace 2: SLAM + Navigation
+    ├── src/
+    │   ├── RDK_rm_slam/             # ★ Odometry + Serial + Nav (C++)
+    │   └── serial/                  # Serial library (copy)
+    ├── build/
+    ├── install/
+    └── log/
+```
 
 ---
 
-## 🛠 硬件要求 | Hardware Requirements
+## Features
 
-| 组件 | 型号 | 说明 |
-|------|------|------|
-| **计算平台** | 地平线 RDK X3 / X5 | 运行 ROS2 + YOLO 推理 |
-| **底盘** | 轮趣科技 Wheeltec（mini_4wd 等 30+ 车型） | STM32 驱动 |
-| **激光雷达** | RPLIDAR A1（当前配置） | 12m 测距，8K 采样率 |
-| **深度相机** | Astra Pro（当前配置） | 640×480 彩色 + 深度 |
-| **IMU** | MPU6050 / MPU9250 | 板载或外接 |
-| **电池** | 12V 锂电池 | 底盘自带电压检测 |
+### 1. Chassis Control — `turn_on_wheeltec_robot`
 
-**支持的雷达（可配置）：**
+**Core Source Files (3 C++ files):**
+
+| File | Lines | Description |
+|------|-------|-------------|
+| `src/wheeltec_robot.cpp` | 675 | Main chassis controller: serial comm, IMU, odometry, voltage, LED, buzzer |
+| `src/Quaternion_Solution.cpp` | 135 | Mahony filter quaternion attitude estimation |
+| `src/ImuProcessor.cpp` | 56 | IMU quaternion → RPY Euler angles (debug output) |
+
+**Topics:**
+
+| Function | Topic | Dir | Type | Description |
+|----------|-------|-----|------|-------------|
+| Odometry | `/odom` | Pub | `nav_msgs/Odometry` | Encoder differential model |
+| IMU | `/imu/data_raw` | Pub | `sensor_msgs/Imu` | Accel + Gyro + Quaternion |
+| Battery | `/PowerVoltage` | Pub | `std_msgs/Float32` | Every 10 frames |
+| Velocity | `/cmd_vel` | Sub | `geometry_msgs/Twist` | → Serial → STM32 |
+| RGB LED | `set_rgb_color` | Sub | `std_msgs/UInt8MultiArray` | [0]=enable, [1-3]=RGB |
+| Buzzer | `buzzer_control` | Sub | `std_msgs/Bool` | Triggered on fall alert |
+| Security | `chassis_security` | Sub | `std_msgs/Int8` | Safety level control |
+
+**Serial Protocol (with STM32):**
+
+TX Frame (11 bytes):
 ```
-rplidar_a1 / rplidar_c1 / ldstl19p / ldstl06nbj / ldstl19n
-ls_M10_uart / ls_M10_net / ls_M10P_uart / ls_N10_uart
-ls_N10Plus_uart / lscx
+0x7B | Function Code | Data[2-8] | BCC Checksum | 0x7D
 ```
 
-**支持的相机（可配置）：**
+| Function Code | Function | Data |
+|--------------|----------|------|
+| `0x00` | Velocity command | linear x/y + angular z |
+| `0x04` | RGB LED strip | enable + R/G/B |
+| `0x05` | Buzzer | 0=off, 1=on |
+
+RX Frame (24 bytes):
+```
+0x7B | Velocity[6B] | IMU[12B] | Voltage[2B] | Checksum | 0x7D
+```
+
+**Supported Car Models (30+, select via `wheeltec_param.yaml` `car_mode`):**
+```
+mini_mec / mini_akm / mini_tank / mini_4wd / mini_diff / mini_omni
+senior_akm / senior_mec_bs / senior_mec_dl / senior_omni
+top_akm_bs / top_akm_dl / top_mec_bs / top_mec_dl / top_omni
+flagship_mec_bs / flagship_mec_dl / flagship_4wd_bs
+V550_mec / V550_4wd / V550_akm
+S100_diff / S200_diff / brushless_senior_diff
+autoware_senior_akm / autoware_s200_* / autoware_top_akm_*
+R550A_PLUS_4wd_arm / R550A_PLUS_diff_arm / R550A_PLUS_mec_arm
+```
+
+**Supported LiDAR (select via `wheeltec_param.yaml` `lidar_type`):**
+```
+rplidar_a1 / rplidar_c1 / rplidar_a2m12 / rplidar_a3 / rplidar_s1/s2/s3 / rplidar_t1
+ldstl19p / ldstl06nbj / ldstl19n / ld06 / ld19 / stl26 / stl27l
+ls_M10_uart / ls_M10_net / ls_M10P_* / ls_N10_* / ls_N10Plus_*
+lscx / lslidar_ch
+```
+
+**Supported Cameras (select via `wheeltec_param.yaml` `camera_mode`):**
 ```
 astra / astra_pro / dabai_u3 / gemini / usb
 ```
 
----
-
-## 📦 软件依赖 | Software Dependencies
-
-| 依赖 | 版本 | 用途 |
-|------|------|------|
-| ROS2 | Humble | 机器人操作系统 |
-| `hbm_runtime` | — | 地平线 BPU 推理引擎 |
-| `robot_localization` | — | EKF 传感器融合 |
-| `nav2_bringup` | — | Nav2 导航栈 |
-| `slam_toolbox` | — | SLAM 建图 |
-| `slam_gmapping` | — | Gmapping 备用建图 |
-| `serial` | — | 串口通信库 |
-| `astra_camera` | — | Astra 相机驱动 |
-| `rplidar_ros` | — | RPLIDAR 驱动 |
-| `opencv-python` | — | 图像处理 |
-| `numpy` | — | 数值计算 |
-| `requests` | — | Web 报警推送 |
-
----
-
-## 📁 工作空间结构 | Workspace Structure
-
+**Supported IMU (select via `wheeltec_param.yaml` `imu_mode`):**
 ```
-RDK_git_ws/
-├── 2_ws/                              # 工作空间1：底盘 + 传感器 + 视觉
-│   ├── src/
-│   │   ├── turn_on_wheeltec_robot/   # ★ 底盘控制 (C++)
-│   │   │   ├── src/wheeltec_robot.cpp     # 底盘主控
-│   │   │   ├── src/ImuProcessor.cpp       # IMU 处理
-│   │   │   ├── src/Quaternion_Solution.cpp # 四元数解算
-│   │   │   ├── launch/                    # 启动文件
-│   │   │   │   ├── turn_on_wheeltec_robot.launch.py
-│   │   │   │   ├── base_serial.launch.py
-│   │   │   │   ├── wheeltec_ekf.launch.py
-│   │   │   │   └── wheeltec_lidar.launch.py
-│   │   │   └── config/                    # 配置文件
-│   │   │       ├── wheeltec_param.yaml
-│   │   │       ├── ekf.yaml
-│   │   │       └── robot_model.yaml
-│   │   ├── track_people/              # ★ YOLO 视觉追踪 (Python)
-│   │   │   ├── track_people/track_people_node.py  # 主节点
-│   │   │   ├── track_people/diagnostic_model.py    # 模型诊断
-│   │   │   ├── track_people/check_quant.py         # 量化检查
-│   │   │   └── launch/track_people.launch.py
-│   │   ├── wheeltec_lidar_ros2/       # 激光雷达驱动
-│   │   ├── wheeltec_robot_msg/        # 自定义消息
-│   │   └── wheeltec_robot_urdf/       # URDF 模型
-│   ├── build/                         # 编译输出
-│   └── install/                       # 安装文件
-│
-├── ros2_ws/                           # 工作空间2：SLAM + 导航
-│   ├── src/
-│   │   ├── RDK_rm_slam/              # ★ RDK SLAM 主包
-│   │   │   ├── src/
-│   │   │   │   ├── odo.cpp                   # 里程计
-│   │   │   │   ├── serial_port.cpp            # 串口驱动
-│   │   │   │   ├── cmd_vel2serial.cpp         # 速度转码
-│   │   │   │   └── clear_cost_map.cpp         # 代价地图清理
-│   │   │   ├── launch/
-│   │   │   │   ├── bringup_car.launch.py
-│   │   │   │   ├── bringup_sensors.launch.py
-│   │   │   │   ├── navigation2.launch.py
-│   │   │   │   ├── navigation2_no_rviz.launch.py
-│   │   │   │   └── ekf.launch.py
-│   │   │   ├── config/
-│   │   │   │   ├── ekf.yaml
-│   │   │   │   └── diff_drive.yaml    # Nav2 完整配置
-│   │   │   ├── msg/                   # 自定义消息
-│   │   │   │   ├── OdoMsg.msg
-│   │   │   │   └── NavigationMsg.msg
-│   │   │   ├── maps/                  # 已保存地图
-│   │   │   └── scripts/
-│   │   └── serial/                    # 串口库
-│   ├── build/
-│   └── install/
-│
-├── car_nav.sh                         # 导航启动脚本
-├── rdk_slam.sh                        # SLAM 建图启动脚本
-└── README.md                          # 本文件
+stm32  (onboard STM32 IMU)
+H30    (external high-precision IMU)
 ```
 
 ---
 
-## 🚀 快速开始 | Quick Start
+### 2. Odometry & Serial Driver — `RDK_rm_slam`
 
-### 环境准备 | Prerequisites
+**4 C++ nodes + 1 Python node:**
 
+| Node | File | Description |
+|------|------|-------------|
+| `odo` | `src/odo.cpp` | Subscribe `/nav/odo` → differential kinematics → publish `/odom_raw` + TF (odom→base_link) |
+| `serial_port` | `src/serial_port.cpp` | **100Hz dual-thread** serial driver: receive chassis data, send navigation commands |
+| `cmd_vel2serial` | `src/cmd_vel2serial.cpp` | Velocity conversion: `/cmd_vel_nav` → `/nav/control` |
+| `cmd_vel2serial.py` | `scripts/cmd_vel2serial.py` | Python version (same functionality) |
+| `clear_cost_map` | `src/clear_cost_map.cpp` | Clear Nav2 local + global costmap every second |
+
+**Serial Protocol:**
+
+| Direction | Frame Format | Rate |
+|-----------|-------------|------|
+| RX | `0x4A` + vx(4B) + angular_z(4B) + yaw(4B) + `0x2B` | 14 bytes |
+| TX | `0xA4` + vx(4B) + angular_z(4B) + `0x2B` | 100Hz |
+
+**Custom Messages:**
+```
+OdoMsg.msg:       float32 vx, angular_z, yaw
+NavigationMsg.msg: float32 linear_velocity_x, angular_velocity_z
+```
+
+---
+
+### 3. Sensor Fusion — EKF
+
+Based on `robot_localization`:
+
+| Input | Topic | Configuration |
+|-------|-------|---------------|
+| Odometry | `/odom_raw` | X/Y position, X linear velocity, Z angular velocity |
+| IMU | `/imu/data` | R/P/Y attitude, Z angular velocity (differential) |
+| Output | `odom_combined` | Fused odometry (30Hz) |
+
+**4 EKF Modes (selectable via `wheeltec_ekf.launch.py`):**
+- **Default** — Standard EKF fusion
+- **Cartographer** — For Cartographer SLAM
+- **Navigation** — For Nav2 navigation
+- **SLAM** — For SLAM mapping
+
+---
+
+### 4. SLAM Mapping
+
+| Method | Launch | Features |
+|--------|--------|----------|
+| **SLAM Toolbox** (default) | `rdk_slam.sh` | Loop closure, ASync/Localization modes |
+| Gmapping (backup) | `ros2 launch rdk_rm_slam gmapping.launch.py` | 30 particles |
+
+**SLAM Toolbox Config (mapper_params_online_async.yaml):**
+- Resolution: 0.05m
+- Loop closure: enabled, search distance 5.0m
+- Scan matching: Ceres optimizer
+- Map update interval: 1.0s
+
+**Localization Mode:**
+- Uses `mapper_params_localization.yaml`
+- Loads saved map from `/home/sunrise/map`
+
+---
+
+### 5. Autonomous Navigation — Nav2
+
+**Complete Nav2 Configuration (`diff_drive.yaml`):**
+
+| Component | Implementation | Parameters |
+|-----------|---------------|------------|
+| **AMCL** | Adaptive Monte Carlo | 500-2000 particles, `odom_combined` frame |
+| **Global Planner** | SmacPlanner2D | Dubin motion model, Hybrid A* |
+| **Local Planner** | DWB | Max vel 0.15m/s, 7 critics |
+| **Global Costmap** | Static + Obstacle + Inflation | Resolution 0.05m |
+| **Local Costmap** | Rolling window 5×5m | Update frequency 30Hz |
+| **Behavior Tree** | `navigate_w_replanning_and_recovery.xml` | With replanning + recovery |
+| **Recovery** | Spin → Back up → Wait | cycle_frequency: 100Hz |
+| **Velocity Smoother** | Acceleration limiter | Max accel/decel 1.5/2.0 m/s² |
+
+**Velocity Mux (`twist_mux.yaml`):**
+
+| Source | Topic | Priority |
+|--------|-------|----------|
+| Nav2 | `cmd_vel_nav` | 10 (lowest) |
+| Keyboard | `cmd_vel_key` | 100 |
+| Joystick | `cmd_vel_joy` | 200 (highest) |
+
+---
+
+### 6. Visual Human Tracking — `track_people` ⭐
+
+| Feature | Technology |
+|---------|-----------|
+| **Human Detection** | YOLO11n-pose (17 COCO keypoints) |
+| **Model Inference** | Horizon RDK BPU acceleration (`hbm_runtime`) |
+| **Model File** | `yolo11n_pose_bayese_640x640_nv12.bin` |
+| **Input Size** | 640×640 NV12 (YUV format) |
+| **Multi-Target Tracking** | SORT (IOU-based, max_age=30, min_hits=3) |
+| **Human Following** | Astra Pro depth camera → PID distance/angular control |
+| **Lost-Target Search** | Smart direction selection + periodic rotation |
+| **Fall Detection** | **4 parallel rules**: aspect ratio / tilt angle / shoulder height / center drop |
+| **Buzzer Alert** | Fall → publish `buzzer_control`=True, recover → False (dedup) |
+| **Web Push** | HTTP POST → `http://192.168.3.223:8080/fall_alert` |
+| **Image Save** | Auto-save fall frames to `/home/sunrise/fall_images/` |
+
+**Topics:**
+
+| Topic | Dir | Type | Description |
+|-------|-----|------|-------------|
+| `/camera/color/image_raw` | Sub | `sensor_msgs/Image` | RGB image input |
+| `/camera/depth/image_raw` | Sub | `sensor_msgs/Image` | Depth image input |
+| `/cmd_vel` | Pub | `geometry_msgs/Twist` | Following velocity |
+| `/track_people/image_raw` | Pub | `sensor_msgs/Image` | Visualization result (every 3 frames) |
+| `buzzer_control` | Pub | `std_msgs/Bool` | Trigger buzzer on fall |
+
+**Dynamic Parameter Tuning:**
 ```bash
-# 安装 ROS2 Humble
+ros2 param set /track_people_node target_distance 1.0
+ros2 param set /track_people_node enable_fall_detection false
+ros2 param set /track_people_node fall_ratio_threshold 0.8
+```
+
+---
+
+### 7. Waypoint Cycle Navigation — `nav2_waypoint_cycle`
+
+**Python node for multi-point navigation:**
+
+- Click waypoints in RViz using `Publish Point` tool
+- Robot navigates to each point in sequence, then loops back to the first
+- Supports retry on failure (once), then skip
+- Press `c` to clear all waypoints
+
+**Topics:**
+
+| Topic | Dir | Description |
+|-------|-----|-------------|
+| `/clicked_point` | Sub | RViz click to set waypoint |
+| `/goal_pose` | Pub | Send navigation goal to Nav2 |
+| `/path_point` | Pub | MarkerArray visualization |
+| `navigate_to_pose/_action/status` | Sub | Navigation state monitor |
+
+---
+
+### 8. Web Control Panel — `web_video_server` 🌐
+
+**HTTP Server (listening on `0.0.0.0:8080`):**
+
+| Route | Function |
+|-------|----------|
+| `/` | **Main Dashboard** (dashboard.html) |
+| `/stream?topic=...&type=mjpeg` | **MJPEG video stream** |
+| `/stream_viewer?topic=...&type=mjpeg` | **Live video page** |
+| `/snapshot?topic=...` | Snapshot (JPEG) |
+| `/robot_control` | **Remote control panel** (virtual joystick) |
+| `/control_joystick?linear_x=...&angular_z=...` | Joystick API → `/cmd_vel` |
+| `/get_voltage` | **Battery voltage JSON** |
+| `/fall_alert` | Fall alert push (POST) |
+| `/fall_images` | **Fall image gallery** |
+| `/fall_image/*` | View fall image |
+| `/delete_all_fall_images` | Delete all fall images (POST) |
+| `/system_control?action=...&target=...` | Node status query / control |
+| `/list_streams` | Active stream list |
+
+**Supported Video Codecs:**
+
+| Codec | Format | Use Case |
+|-------|--------|----------|
+| MJPEG | Motion JPEG | Default, best browser compatibility |
+| PNG | PNG stream | Lossless, high bandwidth |
+| H.264 | H.264 | Low bandwidth, hardware encoding |
+| VP8/VP9 | WebM | Web-optimized, high compression |
+| ROS Compressed | Compressed Image | Direct passthrough of compressed topics |
+
+**Web Pages:**
+
+| Page | Description |
+|------|-------------|
+| **Dashboard** | System status, battery, video stream links, fall images |
+| **Stream Viewer** | Live video viewer (fullscreen support) |
+| **Robot Control** | Virtual joystick + direction buttons |
+| **Fall Images** | View / delete fall detection screenshots |
+
+**System Service (auto-start):**
+```
+robot_control.service → systemd → ros2 run web_video_server web_video_server
+```
+
+---
+
+### 9. Launch Scripts
+
+#### `rdk_slam.sh` — SLAM Mapping
+```
+1. Time sync (ntpd)
+2. Kill residual processes
+3. Source both workspaces
+4. Start chassis (turn_on_wheeltec_robot)
+5. Start LiDAR (RPLIDAR A1)
+6. Start camera (Astra Pro)
+7. Start SLAM Toolbox (async, odom→odom_combined)
+```
+
+#### `car_nav.sh` — Autonomous Navigation
+```
+1. Kill old processes (rplidar, wheeltec_robot, nav2, amcl)
+2. Source both workspaces
+3. Start chassis
+4. Start LiDAR + TF + EKF (bringup_car.launch.py)
+5. Start Nav2 (navigation2_no_rviz, load map.yaml)
+```
+
+---
+
+## Hardware Requirements
+
+| Component | Current Configuration | Alternatives |
+|-----------|----------------------|--------------|
+| **Compute** | Horizon RDK X3 / X5 | — |
+| **Chassis** | Wheeltec mini_4wd | 30+ models available |
+| **LiDAR** | RPLIDAR A1 | 30+ models available |
+| **Depth Camera** | Astra Pro | astra / dabai / gemini / usb |
+| **IMU** | MPU6050 on-board | H30 external |
+| **Battery** | 12V LiPo | Built-in voltage monitoring |
+
+---
+
+## Software Dependencies
+
+| Package | Version | Purpose |
+|---------|---------|---------|
+| ROS2 | Humble | Robot operating system |
+| `hbm_runtime` | — | Horizon BPU inference engine |
+| `robot_localization` | — | EKF sensor fusion |
+| `nav2_bringup` | — | Nav2 navigation stack |
+| `slam_toolbox` | — | SLAM mapping |
+| `slam_gmapping` | — | Gmapping backup |
+| `serial` | — | Serial communication |
+| `astra_camera` | — | Astra camera driver |
+| `rplidar_ros` | — | RPLIDAR driver |
+| `async_web_server_cpp` | — | Web server |
+| `image_transport` | — | Image transport |
+| `cv_bridge` | — | ROS ↔ OpenCV bridge |
+| `opencv-python` | — | Image processing |
+| `numpy` | — | Numerical computing |
+| `requests` | — | Web alert push |
+
+---
+
+## Quick Start
+
+### Prerequisites
+```bash
+# ROS2 Humble
 sudo apt install ros-humble-desktop
 
-# 安装依赖
+# Dependencies
 sudo apt install ros-humble-robot-localization \
                  ros-humble-nav2-bringup \
                  ros-humble-slam-toolbox \
                  ros-humble-slam-gmapping \
                  ros-humble-serial
 
-# 安装 Python 依赖
+# Python dependencies
 pip3 install opencv-python numpy requests hbm_runtime
 ```
 
-### 编译 | Build
-
+### Build
 ```bash
-# 编译底盘工作空间
+# Chassis workspace
 cd RDK_git_ws/2_ws
 colcon build --symlink-install
 
-# 编译 SLAM 工作空间
+# SLAM workspace
 cd RDK_git_ws/ros2_ws
 colcon build --symlink-install
 ```
 
-### SLAM 建图 | Mapping
-
+### SLAM Mapping
 ```bash
-# 方式1：一键启动（SLAM Toolbox）
 ./rdk_slam.sh
-
-# 方式2：分步启动
-source /opt/ros/humble/setup.bash
-source ~/RDK_git_ws/2_ws/install/setup.bash
-source ~/RDK_git_ws/ros2_ws/install/setup.bash
-
-ros2 launch turn_on_wheeltec_robot turn_on_wheeltec_robot.launch.py
-ros2 launch rdk_rm_slam bringup_car.launch.py &
-ros2 run slam_toolbox async_slam_toolbox_node --ros-args \
-  --params-file /home/sunrise/slam_config/mapper_params_online_async.yaml \
-  -r odom:=odom_combined
-
-# 建图完成后保存地图
+# After mapping, save the map
 ros2 run nav2_map_server map_saver_cli -f ~/map
 ```
 
-### 自主导航 | Navigation
-
+### Autonomous Navigation
 ```bash
-# 一键启动（已有地图）
 ./car_nav.sh
-
-# 手动设置初始位姿
-# 在 RViz2 中使用 "2D Pose Estimate" 工具
+# Set initial pose and navigation goal in RViz
 ```
 
-### 视觉追踪 | Visual Tracking
-
+### Visual Tracking
 ```bash
-# 启动相机（如未启动）
+# Start camera if not already running
 ros2 launch track_people optimized_camera.launch.py
 
-# 启动 YOLO 视觉追踪（含跌倒检测 + 蜂鸣器报警）
+# Start YOLO tracking (includes fall detection + buzzer)
 ros2 launch track_people track_people.launch.py
 ```
 
-### RViz2 可视化
-
+### Web Control Panel
 ```bash
-# 导航模式下自动启动 RViz
-# 或手动启动
-rviz2 -d /opt/ros/humble/share/nav2_bringup/rviz/nav2_default_view.rviz
+ros2 run web_video_server web_video_server
+# Open browser to http://<RDK_IP>:8080/
 ```
 
----
-
-## 📡 话题清单 | Topic List
-
-### 底盘 | Chassis
-
-| 话题 | 方向 | 类型 | 说明 |
-|------|------|------|------|
-| `/odom` | 发布 | `nav_msgs/Odometry` | 里程计 |
-| `/imu/data_raw` | 发布 | `sensor_msgs/Imu` | IMU 数据 |
-| `/PowerVoltage` | 发布 | `std_msgs/Float32` | 电池电压 |
-| `/cmd_vel` | 订阅 | `geometry_msgs/Twist` | 速度指令 |
-| `/set_rgb_color` | 订阅 | `std_msgs/UInt8MultiArray` | RGB 灯带 |
-| `/buzzer_control` | 订阅 | `std_msgs/Bool` | 蜂鸣器控制 |
-| `/chassis_security` | 订阅 | `std_msgs/Int8` | 安全等级 |
-
-### 里程计与导航 | Odom & Navigation
-
-| 话题 | 方向 | 类型 | 说明 |
-|------|------|------|------|
-| `/nav/odo` | 发布 | `rdk_rm_slam/OdoMsg` | 下位机里程计原始数据 |
-| `/nav/control` | 发布 | `rdk_rm_slam/NavigationMsg` | 导航控制指令 |
-| `/odom_raw` | 发布 | `nav_msgs/Odometry` | 差速运动学里程计 |
-| `odom_combined` | 发布 | `nav_msgs/Odometry` | EKF 融合里程计 |
-| `/cmd_vel_nav` | 订阅 | `geometry_msgs/Twist` | Nav2 速度指令 |
-| `/map` | 发布 | `nav_msgs/OccupancyGrid` | 地图 |
-| `/scan` | 订阅 | `sensor_msgs/LaserScan` | 激光雷达数据 |
-
-### Nav2 代价地图 | Nav2 Costmaps
-
-| 话题 | 说明 |
-|------|------|
-| `/global_costmap/costmap` | 全局代价地图 |
-| `/local_costmap/costmap` | 局部代价地图（滚动 5×5m） |
-| `/plan` | 全局规划路径 |
-
-### 视觉追踪 | Visual Tracking
-
-| 话题 | 方向 | 类型 | 说明 |
-|------|------|------|------|
-| `/camera/color/image_raw` | 订阅 | `sensor_msgs/Image` | RGB 图像 |
-| `/camera/depth/image_raw` | 订阅 | `sensor_msgs/Image` | 深度图像 |
-| `/track_people/image_raw` | 发布 | `sensor_msgs/Image` | 检测可视化结果 |
-| `/buzzer_control` | 发布 | `std_msgs/Bool` | 蜂鸣器控制（跌倒时触发） |
-
----
-
-## ⚙️ 参数配置 | Parameters
-
-### 硬件配置 (wheeltec_param.yaml)
-
-```yaml
-car_mode: mini_4wd        # 车型：mini_mec / mini_akm / mini_4wd / ...
-lidar_type: rplidar_a1    # 雷达型号
-imu_mode: stm32            # IMU 类型：stm32 / H30
-camera_mode: astra_pro     # 相机型号：astra / astra_pro / usb / ...
-```
-
-### 视觉追踪参数 (动态调参)
-
+### RViz2 Visualization
 ```bash
-# 调整跟随距离
-ros2 param set /track_people_node target_distance 1.0
-
-# 关闭跌倒检测
-ros2 param set /track_people_node enable_fall_detection false
-
-# 调整跌倒检测灵敏度
-ros2 param set /track_people_node fall_ratio_threshold 0.8
+ros2 launch wheeltec_rviz2 wheeltec_rviz.launch.py
 ```
 
 ---
 
-## 🔧 开发指南 | Development Guide
+## Full Topic List
 
-### 添加新功能 | Adding Features
+### Chassis
+| Topic | Dir | Type | Description |
+|-------|-----|------|-------------|
+| `/odom` | Pub | `nav_msgs/Odometry` | Odometry (encoder integration) |
+| `/imu/data_raw` | Pub | `sensor_msgs/Imu` | Raw IMU data |
+| `/PowerVoltage` | Pub | `std_msgs/Float32` | Battery voltage |
+| `/cmd_vel` | Sub | `geometry_msgs/Twist` | Velocity command |
+| `set_rgb_color` | Sub | `std_msgs/UInt8MultiArray` | RGB LED strip |
+| `buzzer_control` | Sub | `std_msgs/Bool` | Buzzer control |
+| `chassis_security` | Sub | `std_msgs/Int8` | Chassis safety level |
 
-**蜂鸣器控制示例**（已实现，可作参考）：
+### Odometry & Navigation
+| Topic | Dir | Type | Description |
+|-------|-----|------|-------------|
+| `/nav/odo` | Pub | `rdk_rm_slam/OdoMsg` | Raw odometry from MCU |
+| `/nav/control` | Pub | `rdk_rm_slam/NavigationMsg` | Navigation control command |
+| `/odom_raw` | Pub | `nav_msgs/Odometry` | Differential kinematic odometry |
+| `odom_combined` | Pub | `nav_msgs/Odometry` | EKF fused odometry |
+| `/cmd_vel_nav` | Sub | `geometry_msgs/Twist` | Nav2 velocity output |
+| `/map` | Pub | `nav_msgs/OccupancyGrid` | Map |
+| `/scan` | Sub | `sensor_msgs/LaserScan` | LiDAR scan |
 
-1. 在 `wheeltec_robot.h` 声明订阅者和回调函数
-2. 在 `wheeltec_robot.cpp` 实现回调 + 串口发送
-3. 在构造中注册话题
-4. 在调用端发布消息即可
+### Nav2 Costmaps
+| Topic | Type | Description |
+|-------|------|-------------|
+| `/global_costmap/costmap` | `nav_msgs/OccupancyGrid` | Global costmap |
+| `/local_costmap/costmap` | `nav_msgs/OccupancyGrid` | Local costmap (5×5m rolling) |
+| `/plan` | `nav_msgs/Path` | Global planned path |
+| `/goal_pose` | `geometry_msgs/PoseStamped` | Navigation target |
+| `/initialpose` | `geometry_msgs/PoseWithCovarianceStamped` | Initial pose |
 
-### 串口协议格式 | Serial Protocol
+### Visual Tracking
+| Topic | Dir | Type | Description |
+|-------|-----|------|-------------|
+| `/camera/color/image_raw` | Sub | `sensor_msgs/Image` | RGB image |
+| `/camera/depth/image_raw` | Sub | `sensor_msgs/Image` | Depth image |
+| `/track_people/image_raw` | Pub | `sensor_msgs/Image` | Detection visualization |
 
-**发送帧（11 字节，向下位机）：**
+### Web Server (Port 8080)
+| Route | Description |
+|-------|-------------|
+| `/` | Dashboard |
+| `/stream?topic=...` | MJPEG video stream |
+| `/snapshot?topic=...` | Snapshot |
+| `/robot_control` | Remote control panel |
+| `/get_voltage` | Voltage JSON |
+| `/fall_images` | Fall image gallery |
 
-```
-0x7B | 功能码 | 数据[2-8] | 校验 | 0x7D
-```
-
-| 功能码 | 功能 | 数据说明 |
-|--------|------|----------|
-| `0x00` | 速度指令 | 线速度 x/y + 角速度 z |
-| `0x04` | RGB 灯带 | 使能位 + R/G/B |
-| `0x05` | 蜂鸣器 | 0=关, 1=开 |
-
-**接收帧（24 字节，来自下位机）：**
-
-```
-0x7B | 速度[6B] | IMU[12B] | 电压[2B] | 校验 | 0x7D
-```
-
-### 添加新车型 | Adding a New Car Model
-
-1. 在 `wheeltec_param.yaml` 的 `car_mode` 中选择车型
-2. 在 `robot_model.yaml` 中添加对应的 URDF 和 TF 参数
+### TF Tree
+| Frame | Description |
+|-------|-------------|
+| `map` | Map coordinate system |
+| `odom` / `odom_combined` | Odometry coordinate system |
+| `base_footprint` | Robot base footprint |
+| `base_link` | Robot base link |
+| `laser` | LiDAR |
+| `camera_link` | Camera |
+| `gyro_link` / `imu_link` | IMU |
 
 ---
 
-## ❓ 常见问题 | FAQ
+## Development Guide
 
-### Q: 蜂鸣器不响？
+### Extending Serial Protocol
 
-A: 确认 STM32 固件支持功能码 `0x05`。可以用以下命令手动测试：
+Follow the existing patterns for RGB LED (function code `0x04`) and buzzer (function code `0x05`):
 
+1. Declare callback function in `wheeltec_robot.h`
+2. Implement serial frame packing in `wheeltec_robot.cpp`
+3. Register topic subscription in the constructor
+
+### Adding a New Car Model
+
+1. Set `car_mode` in `wheeltec_param.yaml`
+2. Add TF offset params in `robot_model.yaml`
+3. Add URDF file in `wheeltec_robot_urdf/urdf/`
+4. Add Nav2 params in `wheeltec_robot_nav2/param/wheeltec_params/`
+
+---
+
+## FAQ
+
+### Buzzer not working?
+Verify STM32 firmware supports function code `0x05`:
 ```bash
 ros2 topic pub /buzzer_control std_msgs/Bool "data: true"
 ```
 
-### Q: YOLO 推理速度慢？
+### YOLO inference slow?
+Ensure `hbm_runtime` is properly installed with BPU hardware acceleration. The node skips every 3 frames for visualization by default, which doesn't affect control frequency.
 
-A: 确认 `hbm_runtime` 已正确安装并使用了 BPU 硬件加速。视觉节点默认跳帧策略（每 3 帧发布可视化），不影响跟随控制频率。
+### Map save failed?
+Check `map.yaml` for correct `image` path and matching resolution.
 
-### Q: 地图保存后加载失败？
-
-A: 检查 `map.yaml` 中 `image` 路径是否正确，分辨率与建图时一致。
-
-### Q: 如何开启 RViz？
-
-A: 使用 `navigation2.launch.py`（带 RViz）而非 `navigation2_no_rviz.launch.py`：
-
+### How to open RViz?
 ```bash
-ros2 launch rdk_rm_slam navigation2.launch.py map:=/path/to/map.yaml
+ros2 launch wheeltec_rviz2 wheeltec_rviz.launch.py
 ```
 
-### Q: 如何手动调整初始位姿？
-
-A: 在 RViz2 中使用 **2D Pose Estimate** 工具，或在终端发布：
-
-```bash
-ros2 topic pub /initialpose geometry_msgs/PoseWithCovarianceStamped "{...}"
-```
+### How to set initial pose?
+Use the **2D Pose Estimate** tool in RViz2.
 
 ---
 
-## 📄 License
+## License
 
-本项目基于 Apache License 2.0 开源。各子模块的许可证请参见相应目录下的 LICENSE 文件。
-
-This project is open-sourced under the Apache License 2.0. See individual submodule directories for their respective licenses.
+Apache License 2.0
 
 ---
 
-## 🤝 致谢 | Acknowledgements
+## Acknowledgements
 
-- [轮趣科技 (Wheeltec)](https://www.wheeltec.net/) — 底盘硬件与 ROS 驱动
-- [地平线 (Horizon Robotics)](https://www.horizon.ai/) — RDK 平台与 BPU 推理引擎
-- [Ultralytics](https://www.ultralytics.com/) — YOLO11 模型
-- 开源社区 ROS2、Nav2、SLAM Toolbox 等
-
----
-
-> **项目状态：** 开发中 | **维护者：** @sunrise
+- [Wheeltec](https://www.wheeltec.net/) — Chassis hardware & ROS driver
+- [Horizon Robotics](https://www.horizon.ai/) — RDK platform & BPU inference engine
+- [Ultralytics](https://www.ultralytics.com/) — YOLO11 model
+- ROS2 / Nav2 / SLAM Toolbox open-source community
